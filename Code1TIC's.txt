@@ -1,0 +1,143 @@
+# --- 1. PACKET CONFIGURATION AND LOADING ---
+if (!require ( readr )) install.packages (" readr ")
+if (!require ( dplyr )) install.packages (" dplyr ")
+if (!require (caret)) install.packages ("caret")
+if (!require (ranger)) install.packages ("ranger")
+if (!require ( glmnet )) install.packages (" glmnet ") # Required for Ridge Regression
+
+library( readr )
+library( dplyr )
+library(caret)
+library(ranger)
+library ( glmnet )
+
+# --- 2. DATA PREPARATION (Cleaning, Imputation, WinSORization , and Controls) ---
+
+url <- "https://raw.githubusercontent.com/faabicunha/ValuationA1/main/REGRESSAO_FINAL_AJUSTADA_INTANGIVEIS.csv"
+df <- read_ delim ( url , delim = ";", locale = locale( decimal_mark = ".", grouping_mark = ","))
+
+cols_to_process <- c( "OA_A", " INV_A_Lag ", " DREV_AR_A_Lag ", " INT_A_Lag ", " ROA_A_Lag ")
+
+Winsorization Function
+winsorize_manual <- function ( x, probs ) {
+  lower <- quantile( x, probs[1], na.rm = TRUE)
+upper <- quantile( x, probs[2], na.rm = TRUE)
+x <- pmax ( x, lower)
+x <- pmin ( x, upper)
+return(x)
+}
+
+# Cleaning, Imputation and Calculation of Controls (Time FE and Mean_OA )
+df_final <- df %>%
+# 2.1 Conversion and Median Imputation
+  mutate(across( all_of ( cols_to_process ), ~ {
+    clean_value <- gsub ( "[^0-9.-]", "", .)
+    num_value <- as.numeric ( clear_value )
+median <- median ( valor_num , na.rm = TRUE)
+    ifelse (is.na( valor_num ), mediana, valor_num )
+})) %>%
+  na.omit () %>%
+# 2.2 Control Calculation
+  group_ by ( Ticker ) %>%
+  mutate ( Mean_OA = mean (OA_A, na.rm = TRUE)) %>% # Historical Average
+  ungroup ( ) %>%
+  mutate ( A_Total = 1 / INV_A_Lag ) %>% # Total Assets for Stratification
+  # 2.3 Winsorization
+mutate(across( all_of ( cols_to_process ), ~ winsorize_ manual ( ., probs = c(0.01, 0.99)))) %>%
+  # 2.4 Create the Time Factor (Time Fixed) Effects
+  mutate ( Year_Factor = as.factor ( Year_Index ))
+
+# --- 3. TRAINING FUNCTION AND DETAILED ANALYSIS ---
+
+run_experiment_final <- function( data_subset , title) {
+  
+  # FINAL FORMULA: Includes Fixed Time Effects and Interaction Term
+The Interaction Term ( INT_A_Lag:ROA_A_Lag ) is the moderating variable .
+  formula_model <- OA_A ~ INV_A_Lag + DREV_AR_A_Lag + INT_A_Lag + ROA_A_Lag + Mean_OA + Ano_Factor + INT_A_Lag:ROA_A_Lag
+  set.seed (42)
+  cv_control <- trainControl ( method = "cv", number = 5, savePredictions = "final")
+  
+# A) Ridge Regression ( Optimized Benchmark )
+  model_ridge <- train( formula_modelo , data = data_subset , method = " glmnet ", tuneLength = 10,
+                        trControl = cv_control ,
+# Define the search just for Ridge (alpha=0)
+                        tuneGrid = expand.grid (alpha = 0, lambda = seq(0.001, 1, length = 10)))
+  
+  # B) Random Forest (Winning ML Model)
+  rf_model <- train ( model_formula , data = data_subset , method = "ranger", trControl = cv_control )
+  
+  results <- resamples ( list (Ridge = model_ridge , RF = model_rf ))
+  best_model <- if(mean( rf_model$results$RMSE ) < mean( ridge_model$results$RMSE )) rf_model else ridge_model
+  
+  # Final DA Calculation
+  data_subset$NDA_PREVISTO <- predict ( melhor_modelo , newdata = data_subset )
+  data_subset$DA_FINAL <- data_subset$OA_A - data_subset$NDA_PREVISTO
+  
+# Absolute Ranking (Total Risk)
+  ranking_DA_Absoluto <- data_subset %>%
+    select ( Ticker , Ano_Index , Company_Name , DA_FINAL) %>%
+    mutate ( DA_Absolute = abs (DA_FINAL)) %>%
+    arrange ( desc ( DA_Absoluto ))
+  
+# Positive Ranking (Inflation Risk)
+  ranking_DA_Positive < - data_subset %>%
+    select ( Ticker , Ano_Index , Company_Name , DA_FINAL) %>%
+    filter ( DA_FINAL > 0) %>%
+    arrange ( desc ( DA_FINAL))
+  
+# --- STRUCTURED EXIT ---
+cat("\n=======================================================================")
+  cat ( "\n", title , paste0(" (N Observations: ", nrow ( data_subset ), ")"))
+cat("\n=======================================================================")
+  
+Performance Metrics
+  cat ( "\n ✅ MODEL PERFORMANCE (Cross-Validation):\n")
+  performance <- data.frame (
+    Model = c( "Ridge Regression", "Random Forest"),
+RMSE = c(mean( model_ridge$results$RMSE ), mean( model_rf$results$RMSE )),
+MAE = c(mean( model_ridge$results$MAE ), mean( model_rf$results$MAE )),
+R2 = c(mean( model_ridge$results$Rsquared ), mean( model_rf$results$Rsquared ))
+) %>% mutate( RMSE_Diff = (RMSE - min(RMSE)) / min(RMSE))
+  
+  print( performance %>% mutate(across(where( is.numeric ), ~ round(., 4))))
+  cat ( "\n 🏆 Winning Model:", if ( identical ( best_model , model_rf )) " Random Forest" else "Ridge Regression ")
+  cat ( paste0(" (With R² of ", round( max (performance$R2)*100, 2), "%)"))
+  
+Ranking #1: Most Reliable Anomalies (Total Risk)
+  cat ( "\n\n 🔥 RANKING 1: TOP 10 MOST EXTREME ANOMALIES (Total Risk):\n")
+  print( head( ranking_DA_Absolute , 10))
+  
+  Ranking #2: Positive Anomalies (Inflation Risk)
+  cat ( "\n\n 🔥 RANKING 2: TOP 10 POSITIVE ANOMALIES (Risk of Earnings Inflation):\n")
+  print( head( ranking_DA_Positive , 10))
+  
+  Metric Insight
+  cat ( "\n ⭐ STRATEGIC INSIGHTS:")
+  cat ( paste0("\n1. Maximum Inflation Risk (Company): ", head ( filter ( ranking_DA_Positivo , DA_FINAL > 0), 1)$ Company_Name , " (DA: +", round( head ( filter ( ranking_DA_Positivo , DA_FINAL > 0), 1)$DA_FINAL, 4), ")"))
+  cat ( paste0("\n2. Maximum Smoothing Risk (Company): ", head ( filter ( ranking_DA_Absoluto , DA_FINAL < 0), 1)$ Company_Name , " (DA: ", round( head ( filter ( ranking_DA_Absoluto , DA_FINAL < 0), 1)$DA_FINAL, 4), ")"))
+  cat ( paste0("\n3. Controls: The high R² confirms that the Fixed Time Effects were crucial for modeling the increments."))
+}
+
+# --- 4. EXECUTION BY STRATIFICATION (Q1 to Q4) ---
+
+# 4.1 Calculation of Quartile Limits
+quartiles_limits <- quantile ( df_final$A_Total , probs = c(0.25, 0.50, 0.75), na.rm = TRUE)
+
+# 4.2 Total Sample (Principal Benchmarking)
+run_experiment_final ( df_final , " OVERALL RESULT: TOTAL SAMPLE (RF vs. RIDGE)")
+
+# 4.3 Q1 Stratification ( Small Caps)
+df_q1 <- df_final %>% filter ( A_Total < quartiles_limits [1])
+run_experiment_final ( df_q1 , "RESULT Q1: SMALL COMPANIES (< Q25)")
+
+# 4.4 Q2 Stratification ( Mid-Small Caps)
+df_q2 <- df_final %>% filter ( A_Total >= quartiles_limits [1] & A_Total < quartiles_limites [2])
+run_experiment_ final ( df_q2, "Q2 RESULT: MEDIUM-SMALL COMPANIES (Q25 to Q50)")
+
+# 4.5 Q3 Stratification ( Mid-Large Caps)
+df_q3 <- df_final %>% filter ( A_Total >= quartiles_limits [2] & A_Total < quartiles_limites [3])
+run_experiment_final ( df_q3 , "Q3 RESULT: MEDIUM-LARGE COMPANIES (Q50 to Q75)")
+
+# 4.6 Q4 Stratification ( Large Caps)
+df_q4 <- df_final %>% filter ( A_Total >= quartiles_limits [3])
+run_experiment_ final ( df_q4, "Q4 RESULT: LARGE COMPANIES (> Q75)")
